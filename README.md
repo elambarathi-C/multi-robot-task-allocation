@@ -13,7 +13,8 @@ Specification: `Multi-Robot Task Allocation.pdf` (course presentation).
 mrta/            pure Python core (no ROS imports): config, grid, astar, feasibility, scoring,
                  policies, simulation, evaluation, __main__ (entry point)
 mrta_ros/        ROS 2 Humble ament_python package: world generator, allocator node, launch file
-tests/           unittest suite (49 tests)
+mrta_gazebo_text/  ament_cmake package: Gazebo visual plugin that draws the text labels (C++)
+tests/           unittest suite (51 tests)
 outputs/         generated CSVs and plots
 ```
 
@@ -42,8 +43,12 @@ pip install -r requirements.txt
 ROS 2 / Gazebo (Ubuntu 22.04, e.g. WSL2 with WSLg for the GUI):
 
 ```bash
-sudo apt install ros-humble-desktop ros-humble-gazebo-ros-pkgs python3-colcon-common-extensions
+sudo apt install ros-humble-desktop ros-humble-gazebo-ros-pkgs python3-colcon-common-extensions \
+                 build-essential cmake
 ```
+
+`build-essential` and `cmake` are needed because `mrta_gazebo_text` is a small C++ plugin. It uses the
+Gazebo and OGRE headers that come with `gazebo_ros_pkgs` (`libgazebo-dev`).
 
 ## Reproduce the evaluation
 
@@ -65,7 +70,8 @@ Everything is seeded (`random.Random(seed)`), so reruns are identical.
 ```bash
 cd <repo root>                                   # in WSL: /mnt/c/Users/<you>/.../AI
 source /opt/ros/humble/setup.bash
-colcon build --base-paths mrta_ros --build-base ~/mrta_ws/build --install-base ~/mrta_ws/install
+colcon build --base-paths mrta_ros mrta_gazebo_text \
+  --build-base ~/mrta_ws/build --install-base ~/mrta_ws/install
 source ~/mrta_ws/install/setup.bash
 export PYTHONPATH=$PWD:$PYTHONPATH               # lets the node import the `mrta` package
 
@@ -73,22 +79,44 @@ ros2 launch mrta_ros sim.launch.py seed:=10 policy:=utility gui:=true
 ```
 
 Arguments: `seed` (10-100 or any int), `policy` (`nearest|priority|utility`), `gui` (`true` opens
-gzclient), `tick_sec` (sim seconds per grid move, default 0.5 = 2 m/s), `exit_when_done`.
+gzclient), `tick_sec` (sim seconds per grid move; default 1.0, i.e. 1 m/s; use `2.0` for half that
+speed, `0.5` for a fast run), `exit_when_done`. The replay starts about 3 s after the robots come
+online. Zoom out with the mouse wheel if the whole warehouse is not in view.
 
-How it works: the launch file writes the world (shelves, charger, 18 colour-coded task markers,
-3 robots) from the same `Grid` the planner uses. `allocator_node` runs the pure-Python simulation for
-the chosen seed and policy, then drives each robot along its simulated cell sequence with a
-feed-forward + proportional controller on `/robotN/cmd_vel`, closed on `/robotN/odom`. Published:
-`/robotN/battery` (Float32), `/robotN/state` (String), `/allocation` (one line per decision, with the
-score breakdown). A task marker is deleted from the world when its task completes.
-Shutdown note: `gzserver` can take ~15 s to exit and logs SIGINT/SIGKILL escalation; this is harmless.
+**What you see in Gazebo**
 
-Verified headless (`gui:=false`, `exit_when_done:=true`, clean `colcon build`) for all three policies
-(nearest seed 20, priority seed 30, utility seeds 10 and 40): every completed task's marker was removed
-and every robot returned to its start position. For utility on seed 10, Gazebo odometry travelled
-70.6 / 60.5 / 65.3 m against 70 / 60 / 64 simulated moves, with mean tracking error about 1.2 cm and
-worst case 9.5 cm. The GUI client (`gui:=true`) starts without errors under WSLg, but I did not
-inspect the window itself.
+- Each robot has a label in its own colour: `robotN <battery>%` with its current activity on the line
+  above (`to task_5`, `at task_5` while servicing, `to charger`, `charging`, `idle`, `done`). It
+  updates every tick.
+- Every task marker is named `task_<n>` (the id used in the logs and CSVs). The marker colour is the
+  priority, green (1) to red (5), and its size grows with priority. A marker disappears when its task
+  is completed, so the markers left at the end are the tasks that were never done.
+- Robots are parked side by side on the yellow charger dock at the start and end. In the simulation
+  they share one charger cell, so the dock spacing is only visual: the offset fades out within one
+  cell of the charger and away from it every robot sits exactly on its simulated cell.
+
+How it works: the launch file writes the world (shelves, charger, 18 task markers, 3 robots) from the
+same `Grid` the planner uses. `allocator_node` runs the pure-Python simulation for the chosen seed and
+policy, then drives each robot along its simulated cell sequence with a feed-forward + proportional
+controller on `/robotN/cmd_vel`, closed on `/robotN/odom`; the robots hold still until the replay
+starts. Published: `/robotN/battery` (Float32), `/robotN/state` (String), `/robotN/label` and
+`/robotN/status` (the two label lines), `/allocation` (one line per decision, with the score
+breakdown). Gazebo Classic has no 3D text in SDF, so `mrta_gazebo_text` is a visual plugin built on
+Gazebo's `MovableText`: static text for tasks, live text from a ROS 2 topic for robots. It only runs
+in `gzclient`; headless runs (`gui:=false`) show no labels but behave identically.
+
+Shutdown note: when the launch ends, `gzserver` can take a few seconds to exit; stale `gzclient`
+windows from earlier runs can interfere with a new run, so close the old Gazebo window first.
+
+**What was verified.** Clean `colcon build` of both packages, then headless runs
+(`gui:=false exit_when_done:=true tick_sec:=0.5`) for all three policies: nearest (seed 20), priority
+(seed 30) and utility (seed 40). Each exited cleanly, removed the marker of every completed task
+(11/11, 6/6, 11/11), and parked every robot back on its dock slot. Gazebo odometry distance matched
+the simulated moves to within 1-4 m per robot over 36-79 cells. Mean tracking error was 0.8-1.9 cm;
+the worst case (0.76 m) is the first move out of the dock at 0.5 s/tick, and otherwise it stays below
+15 cm. With the GUI (`gui:=true`, `tick_sec:=1.0`) I confirmed the labels render: each robot shows its
+coloured name/battery/status text above it and each marker its `task_<n>` name. That check was a
+window capture of one seed-10 utility run, not a frame-by-frame review.
 
 ## Interpreting the utility-score breakdown
 

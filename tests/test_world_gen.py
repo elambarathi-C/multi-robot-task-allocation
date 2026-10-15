@@ -33,10 +33,38 @@ class WorldGenTests(unittest.TestCase):
         self.assertEqual(sorted(p.find("ros/namespace").text for p in plugins),
                          ["robot0", "robot1", "robot2"])
 
-    def test_robot_offsets_stay_inside_the_charger_cell(self):
+    def test_every_task_and_robot_has_a_text_label(self):
+        labels = {p.get("name"): p for p in self.root.iter("plugin")
+                  if p.get("filename") == "libmrta_text_label.so"}
+        for t in self.tasks:                      # static "task_<n>" labels
+            lab = labels[f"label_task_{t.id}"]
+            self.assertEqual(lab.find("text").text, f"task_{t.id}")
+            self.assertIsNone(lab.find("topic"))
+        for i in range(3):                        # live robot labels: name + battery, then activity
+            lab = labels[f"label_robot{i}"]
+            self.assertEqual(lab.find("topic").text, f"/robot{i}/label")
+            self.assertEqual(lab.find("text").text, f"robot{i} 100.0%")
+            status = labels[f"label_robot{i}_status"]
+            self.assertEqual(status.find("topic").text, f"/robot{i}/status")
+            self.assertEqual(status.find("text").text, "idle")
+        self.assertEqual(len(labels), 18 + 3 * 2)
+        self.assertNotIn("\n", "".join(p.find("text").text for p in labels.values()))  # single line
+
+    def test_robot_dock_offsets_are_distinct_symmetric_and_wide_enough_for_labels(self):
         offs = [robot_offset(i, 3)[0] for i in range(3)]
         self.assertEqual(len(set(offs)), 3)
-        self.assertTrue(all(abs(o) < 0.5 - 0.14 for o in offs))
+        self.assertAlmostEqual(sum(offs), 0.0)                  # centred on the charger cell
+        self.assertTrue(all(b - a >= 1.2 for a, b in zip(offs, offs[1:])))
+        self.assertEqual(robot_offset(0, 1), (0.0, 0.0))        # a single robot sits on the cell
+
+    def test_robot_labels_use_robot_colours_and_task_labels_are_black(self):
+        by_name = {p.get("name"): p for p in self.root.iter("plugin")}
+        self.assertEqual(by_name["label_task_0"].find("color").text, "0.0 0.0 0.0")
+        colours = {by_name[f"label_robot{i}"].find("color").text for i in range(3)}
+        self.assertEqual(len(colours), 3)
+        for i in range(3):                        # status line matches its robot's colour
+            self.assertEqual(by_name[f"label_robot{i}_status"].find("color").text,
+                             by_name[f"label_robot{i}"].find("color").text)
 
 
 if __name__ == "__main__":

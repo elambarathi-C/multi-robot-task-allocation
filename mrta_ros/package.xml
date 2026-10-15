@@ -14,6 +14,7 @@
   <exec_depend>gazebo_msgs</exec_depend>
   <exec_depend>gazebo_ros</exec_depend>
   <exec_depend>gazebo_plugins</exec_depend>
+  <exec_depend>mrta_gazebo_text</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

@@ -21,7 +21,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32, String
 
 from ._path import ensure_mrta_importable
-from .world_gen import cell_center, robot_offset
+from .world_gen import cell_center, robot_label_topic, robot_offset, robot_status_topic
 
 ensure_mrta_importable()
 from mrta.config import SimConfig  # noqa: E402
@@ -30,12 +30,16 @@ from mrta.policies import make_policy  # noqa: E402
 from mrta.simulation import simulate  # noqa: E402
 
 
+STATE_TEXT = {"idle": "idle", "return": "to charger", "charge": "charging",
+              "retired": "done"}
+
+
 class AllocatorNode(Node):
     def __init__(self):
         super().__init__("allocator_node")
         self.declare_parameter("seed", 10)
         self.declare_parameter("policy", "utility")
-        self.declare_parameter("tick_sec", 0.5)          # sim seconds per simulator tick
+        self.declare_parameter("tick_sec", 1.0)          # sim seconds per simulator tick (1 cell/s)
         self.declare_parameter("kp", 3.0)                # position gain (1/s)
         self.declare_parameter("max_speed", 4.0)         # m/s clamp
         self.declare_parameter("startup_delay", 3.0)     # sim seconds after odom is up
@@ -65,11 +69,14 @@ class AllocatorNode(Node):
         self.traj = {i: [None] * (self.last + 1) for i in range(self.n)}
         self.bat = {i: [0.0] * (self.last + 1) for i in range(self.n)}
         self.state = {i: [""] * (self.last + 1) for i in range(self.n)}
-        for tick, rid, x, y, st, battery, _task in self.result.log:
+        self.task = {i: [-1] * (self.last + 1) for i in range(self.n)}
+        for tick, rid, x, y, st, battery, task_id in self.result.log:
             self.traj[rid][tick] = (x, y)
             self.bat[rid][tick] = battery
             self.state[rid][tick] = st
+            self.task[rid][tick] = task_id
         self.offsets = [robot_offset(i, self.n) for i in range(self.n)]
+        self.charger = grid.charger
 
         # events by tick: decisions and completions
         self.events: dict = {}
@@ -85,12 +92,17 @@ class AllocatorNode(Node):
                              f"(deadline {k.deadline})", k.id))
 
         self.odom = {}
-        self.cmd_pub, self.bat_pub, self.state_pub = {}, {}, {}
+        self.cmd_pub, self.bat_pub, self.state_pub, self.label_pub = {}, {}, {}, {}
+        self.status_pub = {}
+        self.label_text = {i: None for i in range(self.n)}
+        self.label_sent = {i: -1e9 for i in range(self.n)}
         for i in range(self.n):
             ns = f"/robot{i}"
             self.cmd_pub[i] = self.create_publisher(Twist, f"{ns}/cmd_vel", 10)
             self.bat_pub[i] = self.create_publisher(Float32, f"{ns}/battery", 10)
             self.state_pub[i] = self.create_publisher(String, f"{ns}/state", 10)
+            self.label_pub[i] = self.create_publisher(String, robot_label_topic(i), 10)
+            self.status_pub[i] = self.create_publisher(String, robot_status_topic(i), 10)
             self.create_subscription(Odometry, f"{ns}/odom", self._odom_cb(i), 10)
         self.alloc_pub = self.create_publisher(String, "/allocation", 10)
 
@@ -120,25 +132,40 @@ class AllocatorNode(Node):
             self.odom[i] = (p.x, p.y)
         return cb
 
-    def _target(self, i, ticks, running):
-        """Target position and feed-forward velocity; no feed-forward until the replay runs."""
+    def _position(self, i, ticks):
+        """World position of robot i at fractional tick `ticks`: its simulated cell (linearly
+        interpolated), plus the charger-dock offset faded out over one cell from the charger."""
         k = min(int(ticks), self.last)
         nxt = min(k + 1, self.last)
         frac = ticks - k if k < self.last else 0.0
         (x0, y0), (x1, y1) = self.traj[i][k], self.traj[i][nxt]
         cx = x0 + (x1 - x0) * frac
         cy = y0 + (y1 - y0) * frac
+        weight = max(0.0, 1.0 - abs(cx - self.charger[0]) - abs(cy - self.charger[1]))
         ox, oy = self.offsets[i]
         wx, wy = cell_center((cx, cy))
+        return wx + ox * weight, wy + oy * weight
+
+    def _target(self, i, ticks, running):
+        """Target position and feed-forward velocity (finite difference of the target path);
+        no feed-forward until the replay runs, so robots hold still during the start delay."""
+        pos = self._position(i, ticks)
         if not running:
-            return (wx + ox, wy + oy), (0.0, 0.0)
-        return (wx + ox, wy + oy), ((x1 - x0) / self.tick_sec, (y1 - y0) / self.tick_sec)
+            return pos, (0.0, 0.0)
+        h = 0.02                                    # ticks
+        nxt = self._position(i, min(ticks + h, float(self.last)))
+        dt = (min(ticks + h, float(self.last)) - ticks) * self.tick_sec
+        if dt <= 0.0:
+            return pos, (0.0, 0.0)
+        return pos, ((nxt[0] - pos[0]) / dt, (nxt[1] - pos[1]) / dt)
 
     def _on_timer(self):
         if self.finished:
             return
         now = self.get_clock().now().nanoseconds / 1e9
         if self.t0 is None:
+            for i in range(self.n):             # show the initial labels while waiting for odometry
+                self._publish_label(i, 0, now)
             if len(self.odom) < self.n or now <= 0.0:
                 return
             self.t0 = now + self.startup_delay
@@ -168,9 +195,24 @@ class AllocatorNode(Node):
             cmd.linear.x, cmd.linear.y = vx, vy
             self.cmd_pub[i].publish(cmd)
             self.bat_pub[i].publish(Float32(data=float(self.bat[i][k])))
+            self._publish_label(i, k, now)
         self.err_n += 1
         if ticks >= self.last + 2:
             self._finish()
+
+    def _publish_label(self, i, tick, now):
+        """Text shown above robot i in Gazebo: name, battery %, current task or activity."""
+        tid, st = self.task[i][tick], self.state[i][tick]
+        if tid >= 0:
+            status = f"{'at' if st == 'service' else 'to'} task_{tid}"
+        else:
+            status = STATE_TEXT.get(st, st or "idle")
+        text = (f"robot{i} {self.bat[i][tick]:.1f}%", status)
+        # resend about once a second so a gzclient that starts late still gets the current text
+        if text != self.label_text[i] or now - self.label_sent[i] > 1.0:
+            self.label_pub[i].publish(String(data=text[0]))
+            self.status_pub[i].publish(String(data=text[1]))
+            self.label_text[i], self.label_sent[i] = text, now
 
     def _emit_events(self, tick):
         for i in range(self.n):

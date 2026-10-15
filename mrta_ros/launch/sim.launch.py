@@ -5,10 +5,10 @@
 import os
 import tempfile
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, EmitEvent, IncludeLaunchDescription,
-                            OpaqueFunction, RegisterEventHandler)
+                            OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable)
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -44,7 +44,12 @@ def _setup(context):
     node = Node(package="mrta_ros", executable="allocator_node", output="screen",
                 parameters=[{"seed": seed, "policy": policy, "tick_sec": tick_sec,
                              "exit_when_done": exit_when_done, "use_sim_time": True}])
-    actions = [gazebo, node]
+    # gzclient finds the text-label plugin (libmrta_text_label.so) through GAZEBO_PLUGIN_PATH
+    plugin_dir = os.path.join(get_package_prefix("mrta_gazebo_text"), "lib")
+    old = os.environ.get("GAZEBO_PLUGIN_PATH", "")
+    plugin_env = SetEnvironmentVariable("GAZEBO_PLUGIN_PATH",
+                                        plugin_dir + (os.pathsep + old if old else ""))
+    actions = [plugin_env, gazebo, node]
     if exit_when_done:   # stop Gazebo too once the replay has finished
         actions.append(RegisterEventHandler(OnProcessExit(
             target_action=node, on_exit=[EmitEvent(event=Shutdown())])))
@@ -57,8 +62,8 @@ def generate_launch_description():
         DeclareLaunchArgument("policy", default_value="utility",
                               description="nearest | priority | utility"),
         DeclareLaunchArgument("gui", default_value="true", description="open gzclient"),
-        DeclareLaunchArgument("tick_sec", default_value="0.5",
-                              description="sim seconds per simulator tick (1 cell)"),
+        DeclareLaunchArgument("tick_sec", default_value="1.0",
+                              description="sim seconds per simulator tick (1 cell); larger = slower"),
         DeclareLaunchArgument("exit_when_done", default_value="false"),
         OpaqueFunction(function=_setup),
     ])
