@@ -7,7 +7,8 @@ feed-forward + proportional controller sends `cmd_vel` to libgazebo_ros_planar_m
 Gazebo odometry closes the loop, so the robots visibly move through the aisles.
 
 Topics (namespace robotN): cmd_vel (out), odom (in), battery (std_msgs/Float32),
-state (std_msgs/String). Global: /allocation (std_msgs/String, one line per decision).
+state, label and status (std_msgs/String; label/status are the two text lines drawn above the
+robot in Gazebo). Global: /allocation (std_msgs/String, one line per decision).
 EXTENSION POINT: robot-robot collision avoidance would modify the target here.
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from std_msgs.msg import Float32, String
 
+from ._args import parse_run_args
 from ._path import ensure_mrta_importable
 from .world_gen import cell_center, robot_label_topic, robot_offset, robot_status_topic
 
@@ -46,9 +48,9 @@ class AllocatorNode(Node):
         self.declare_parameter("delete_markers", True)   # remove a task's marker when done
         self.declare_parameter("exit_when_done", False)
 
-        seed = self.get_parameter("seed").value
-        policy = self.get_parameter("policy").value
-        self.tick_sec = float(self.get_parameter("tick_sec").value)
+        seed, policy, self.tick_sec, _ = parse_run_args(
+            self.get_parameter("seed").value, self.get_parameter("policy").value,
+            self.get_parameter("tick_sec").value)
         self.kp = float(self.get_parameter("kp").value)
         self.max_speed = float(self.get_parameter("max_speed").value)
         self.startup_delay = float(self.get_parameter("startup_delay").value)

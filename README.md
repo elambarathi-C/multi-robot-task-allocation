@@ -14,7 +14,7 @@ mrta/            pure Python core (no ROS imports): config, grid, astar, feasibi
                  policies, simulation, evaluation, __main__ (entry point)
 mrta_ros/        ROS 2 Humble ament_python package: world generator, allocator node, launch file
 mrta_gazebo_text/  ament_cmake package: Gazebo visual plugin that draws the text labels (C++)
-tests/           unittest suite (51 tests)
+tests/           unittest suite (56 tests)
 outputs/         generated CSVs and plots
 ```
 
@@ -80,8 +80,11 @@ ros2 launch mrta_ros sim.launch.py seed:=10 policy:=utility gui:=true
 
 Arguments: `seed` (10-100 or any int), `policy` (`nearest|priority|utility`), `gui` (`true` opens
 gzclient), `tick_sec` (sim seconds per grid move; default 1.0, i.e. 1 m/s; use `2.0` for half that
-speed, `0.5` for a fast run), `exit_when_done`. The replay starts about 3 s after the robots come
-online. Zoom out with the mouse wheel if the whole warehouse is not in view.
+speed, `0.5` for a fast run), `exit_when_done`. Arguments are validated before Gazebo starts (a
+bad `policy`, `seed`, `tick_sec` or `gui` fails in under a second with a one-line message). If
+`mrta_gazebo_text` is not built, the launch prints a warning and runs without labels. The replay
+starts about 3 s after the robots come online. Zoom out with the mouse wheel if the whole warehouse
+is not in view.
 
 **What you see in Gazebo**
 

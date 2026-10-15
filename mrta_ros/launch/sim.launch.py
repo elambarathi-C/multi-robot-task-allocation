@@ -5,9 +5,10 @@
 import os
 import tempfile
 
-from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from ament_index_python.packages import (PackageNotFoundError, get_package_prefix,
+                                         get_package_share_directory)
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, EmitEvent, IncludeLaunchDescription,
+from launch.actions import (DeclareLaunchArgument, EmitEvent, IncludeLaunchDescription, LogInfo,
                             OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable)
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
@@ -15,6 +16,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from mrta_ros._args import parse_run_args
 from mrta_ros._path import ensure_mrta_importable
 from mrta_ros.world_gen import generate_world_sdf
 
@@ -24,11 +26,12 @@ def _setup(context):
     from mrta.config import SimConfig
     from mrta.grid import generate_tasks, shared_warehouse
 
-    seed = int(LaunchConfiguration("seed").perform(context))
-    policy = LaunchConfiguration("policy").perform(context)
-    gui = LaunchConfiguration("gui").perform(context)
-    tick_sec = float(LaunchConfiguration("tick_sec").perform(context))
-    exit_when_done = LaunchConfiguration("exit_when_done").perform(context) == "true"
+    seed, policy, tick_sec, gui = parse_run_args(
+        LaunchConfiguration("seed").perform(context),
+        LaunchConfiguration("policy").perform(context),
+        LaunchConfiguration("tick_sec").perform(context),
+        LaunchConfiguration("gui").perform(context))
+    exit_when_done = LaunchConfiguration("exit_when_done").perform(context).lower() == "true"
 
     cfg = SimConfig()
     grid = shared_warehouse(cfg.grid)
@@ -44,12 +47,19 @@ def _setup(context):
     node = Node(package="mrta_ros", executable="allocator_node", output="screen",
                 parameters=[{"seed": seed, "policy": policy, "tick_sec": tick_sec,
                              "exit_when_done": exit_when_done, "use_sim_time": True}])
+    actions = [gazebo, node]
     # gzclient finds the text-label plugin (libmrta_text_label.so) through GAZEBO_PLUGIN_PATH
-    plugin_dir = os.path.join(get_package_prefix("mrta_gazebo_text"), "lib")
-    old = os.environ.get("GAZEBO_PLUGIN_PATH", "")
-    plugin_env = SetEnvironmentVariable("GAZEBO_PLUGIN_PATH",
-                                        plugin_dir + (os.pathsep + old if old else ""))
-    actions = [plugin_env, gazebo, node]
+    try:
+        plugin_dir = os.path.join(get_package_prefix("mrta_gazebo_text"), "lib")
+    except PackageNotFoundError:
+        # Labels are cosmetic: keep the simulation working and say how to get them.
+        actions.insert(0, LogInfo(msg="WARNING: package mrta_gazebo_text is not built/sourced, so "
+                                      "Gazebo will show no text labels. Build it with: colcon build "
+                                      "--base-paths mrta_ros mrta_gazebo_text ..."))
+    else:
+        old = os.environ.get("GAZEBO_PLUGIN_PATH", "")
+        actions.insert(0, SetEnvironmentVariable(
+            "GAZEBO_PLUGIN_PATH", plugin_dir + (os.pathsep + old if old else "")))
     if exit_when_done:   # stop Gazebo too once the replay has finished
         actions.append(RegisterEventHandler(OnProcessExit(
             target_action=node, on_exit=[EmitEvent(event=Shutdown())])))
