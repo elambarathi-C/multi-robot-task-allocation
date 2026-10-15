@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import csv
-import logging
 import statistics
 from dataclasses import replace
 from pathlib import Path
 
-from .config import DeadlineConfig, SimConfig
+from .config import SimConfig
 from .grid import generate_tasks, shared_warehouse
 from .policies import make_policy
-from .simulation import Result, simulate
-
-log = logging.getLogger(__name__)
+from .simulation import simulate
 
 SEEDS = tuple(range(10, 101, 10))        # 10 randomised scenarios
 POLICY_NAMES = ("nearest", "priority", "utility")   # x 10 seeds = 30 simulations

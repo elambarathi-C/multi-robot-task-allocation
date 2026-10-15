@@ -8,7 +8,9 @@ from mrta.policies import Candidate, make_policy
 from mrta.feasibility import Feasibility
 from mrta.grid import Task
 from mrta.scoring import ScoreContext
-from mrta.simulation import simulate
+from mrta.simulation import SimulationError, simulate, validate_config
+from dataclasses import replace
+from mrta.config import RobotConfig, ScoringConfig
 
 
 class PolicyRunTests(unittest.TestCase):
@@ -117,6 +119,67 @@ class LayoutAndTaskTests(unittest.TestCase):
     def test_exception_hierarchy(self):
         self.assertTrue(issubclass(UnreachableTaskError, ConfigError))
         self.assertTrue(issubclass(ObstacleConflictError, ConfigError))
+
+
+class ValidationAndEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = SimConfig()
+        self.grid = shared_warehouse(self.cfg.grid)
+        self.policy = make_policy("utility")
+
+    def run_with(self, tasks, cfg=None):
+        return simulate(self.grid, tasks, self.policy, cfg or self.cfg, 1)
+
+    def test_task_on_obstacle_raises(self):
+        pos = next(iter(self.grid.obstacles))
+        with self.assertRaises(ObstacleConflictError):
+            self.run_with([Task(0, pos, 3, 3, 100)])
+
+    def test_unreachable_task_raises(self):
+        walled = Grid(6, 4, {(2, y) for y in range(4)}, (0, 0))
+        with self.assertRaises(UnreachableTaskError):
+            simulate(walled, [Task(0, (4, 1), 3, 3, 100)], self.policy, self.cfg, 1)
+
+    def test_out_of_bounds_and_duplicate_ids_raise(self):
+        with self.assertRaises(ConfigError):
+            self.run_with([Task(0, (99, 99), 3, 3, 100)])
+        with self.assertRaises(ConfigError):
+            self.run_with([Task(0, (1, 1), 3, 3, 100), Task(0, (2, 2), 3, 3, 100)])
+
+    def test_invalid_configs_raise(self):
+        bad = [replace(self.cfg, robots=RobotConfig(n_robots=0)),
+               replace(self.cfg, robots=RobotConfig(charge_rate=0)),
+               replace(self.cfg, robots=RobotConfig(reserve=100)),
+               replace(self.cfg, robots=RobotConfig(move_cost=-1)),
+               replace(self.cfg, scoring=ScoringConfig(w_priority=0.5)),   # weights no longer sum to 1
+               replace(self.cfg, max_ticks=0)]
+        for cfg in bad:
+            with self.assertRaises(ConfigError, msg=str(cfg)):
+                validate_config(cfg)
+        validate_config(self.cfg)    # the default is valid
+
+    def test_all_tasks_infeasible_completes_nothing_without_error(self):
+        tasks = [Task(i, (5 + i, 0), 3, 3, deadline=1) for i in range(5)]   # unreachable in time
+        r = self.run_with(tasks)
+        self.assertEqual((r.metrics["completed"], r.metrics["unassigned"]), (0, 5))
+        self.assertEqual(r.assignments, [])
+
+    def test_battery_limit_is_respected_when_energy_is_tight(self):
+        cfg = replace(self.cfg, robots=RobotConfig(move_cost=4.0))   # ~24 moves per full battery
+        for name in POLICY_NAMES:
+            r = simulate(self.grid, generate_tasks(self.grid, 10, cfg.tasks, cfg.deadlines),
+                         make_policy(name), cfg, 10)
+            self.assertTrue(all(row[5] >= 0 for row in r.log))
+
+    def test_max_ticks_guard_raises(self):
+        tasks = generate_tasks(self.grid, 10, self.cfg.tasks, self.cfg.deadlines)
+        with self.assertRaises(SimulationError):
+            self.run_with(tasks, replace(self.cfg, max_ticks=5))
+
+    def test_simulate_does_not_mutate_its_input_tasks(self):
+        tasks = generate_tasks(self.grid, 10, self.cfg.tasks, self.cfg.deadlines)
+        self.run_with(tasks)
+        self.assertTrue(all(t.status == "pending" and t.assigned_to is None for t in tasks))
 
 
 if __name__ == "__main__":

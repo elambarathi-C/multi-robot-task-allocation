@@ -10,18 +10,15 @@ and into the pending-task filter in `_dispatch`; neither is implemented.
 from __future__ import annotations
 
 import copy
-import logging
 from collections import deque
 from dataclasses import dataclass, field
 
 from .astar import AStarPlanner
 from .config import SimConfig
 from .feasibility import check
-from .grid import Grid, Task
+from .grid import ConfigError, Grid, Task, validate_tasks
 from .policies import Candidate, Policy
 from .scoring import make_context
-
-log = logging.getLogger(__name__)
 
 
 class SimulationError(RuntimeError):
@@ -77,8 +74,33 @@ class Result:
     metrics: dict
 
 
+def validate_config(cfg: SimConfig) -> None:
+    r, t, s = cfg.robots, cfg.tasks, cfg.scoring
+    problems = []
+    if r.n_robots < 1:
+        problems.append("n_robots must be >= 1")
+    if not 0 < r.start_battery <= 100:
+        problems.append("start_battery must be in (0, 100]")
+    if min(r.move_cost, r.service_cost, r.idle_cost) < 0 or r.move_cost == 0:
+        problems.append("move_cost must be > 0 and service/idle costs >= 0")
+    if r.charge_rate <= 0:
+        problems.append("charge_rate must be > 0 (robots could never recharge)")
+    if not 0 <= r.reserve < 100:
+        problems.append("reserve must be in [0, 100)")
+    if t.n_tasks < 1 or t.min_priority > t.max_priority or t.min_service < 1:
+        problems.append("invalid task config")
+    if abs(sum(s.weights().values()) - 1.0) > 1e-9 or min(s.weights().values()) < 0:
+        problems.append("scoring weights must be non-negative and sum to 1")
+    if s.urgency_tau <= 0 or cfg.deadlines.scale <= 0 or cfg.max_ticks < 1:
+        problems.append("urgency_tau, deadline scale and max_ticks must be positive")
+    if problems:
+        raise ConfigError("invalid configuration: " + "; ".join(problems))
+
+
 def simulate(grid: Grid, tasks: list, policy: Policy, cfg: SimConfig = SimConfig(),
              seed: int | None = None) -> Result:
+    validate_config(cfg)
+    validate_tasks(grid, tasks)
     tasks = copy.deepcopy(tasks)
     planner = AStarPlanner(grid)
     rcfg = cfg.robots

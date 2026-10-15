@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .config import ScoringConfig
 from .feasibility import Feasibility
 from .grid import Task
-from .scoring import ScoreBreakdown, ScoreContext, utility
+from .scoring import ScoreContext, utility
 
 
 @dataclass(frozen=True)

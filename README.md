@@ -13,7 +13,7 @@ Specification: `Multi-Robot Task Allocation.pdf` (course presentation).
 mrta/            pure Python core (no ROS imports): config, grid, astar, feasibility, scoring,
                  policies, simulation, evaluation, __main__ (entry point)
 mrta_ros/        ROS 2 Humble ament_python package: world generator, allocator node, launch file
-tests/           unittest suite (41 tests)
+tests/           unittest suite (49 tests)
 outputs/         generated CSVs and plots
 ```
 
@@ -83,10 +83,12 @@ feed-forward + proportional controller on `/robotN/cmd_vel`, closed on `/robotN/
 score breakdown). A task marker is deleted from the world when its task completes.
 Shutdown note: `gzserver` can take ~15 s to exit and logs SIGINT/SIGKILL escalation; this is harmless.
 
-Verified headless (`gui:=false`, seed 10, utility, `exit_when_done:=true`): Gazebo odometry travelled
-70.6 / 60.5 / 65.3 m against 70 / 60 / 64 simulated moves, mean tracking error about 4.5 cm,
-13/13 completed-task markers removed. The GUI client (`gui:=true`) starts without errors under WSLg,
-but I did not inspect the window itself.
+Verified headless (`gui:=false`, `exit_when_done:=true`, clean `colcon build`) for all three policies
+(nearest seed 20, priority seed 30, utility seeds 10 and 40): every completed task's marker was removed
+and every robot returned to its start position. For utility on seed 10, Gazebo odometry travelled
+70.6 / 60.5 / 65.3 m against 70 / 60 / 64 simulated moves, with mean tracking error about 1.2 cm and
+worst case 9.5 cm. The GUI client (`gui:=true`) starts without errors under WSLg, but I did not
+inspect the window itself.
 
 ## Interpreting the utility-score breakdown
 

@@ -87,8 +87,8 @@ def build_warehouse(cfg: GridConfig = GridConfig()) -> Grid:
     if cfg.min_blocks > cfg.max_blocks or cfg.min_blocks < 0:
         raise ConfigError("block range must satisfy 0 <= min_blocks <= max_blocks")
     slots = [(x0, y0)
-             for x0 in range(cfg.margin, cfg.width - cfg.block_w + 1 - 1, cfg.pitch_x)
-             for y0 in range(cfg.margin, cfg.height - cfg.block_h + 1 - 1, cfg.pitch_y)]
+             for x0 in range(cfg.margin, cfg.width - cfg.block_w, cfg.pitch_x)
+             for y0 in range(cfg.margin, cfg.height - cfg.block_h, cfg.pitch_y)]
     if len(slots) < cfg.min_blocks:
         raise ConfigError(f"grid {cfg.width}x{cfg.height} has only {len(slots)} shelf slots, "
                           f"need at least {cfg.min_blocks}")
@@ -123,6 +123,24 @@ class Task:
     status: str = "pending"          # pending | done
     assigned_to: int | None = None
     completed_at: int | None = None
+
+
+def validate_tasks(grid: Grid, tasks: list) -> None:
+    """Explicit errors for tasks that cannot be served (used by `simulate` for any task list)."""
+    reachable = grid.reachable_from(grid.charger)
+    seen = set()
+    for t in tasks:
+        if t.id in seen:
+            raise ConfigError(f"duplicate task id {t.id}")
+        seen.add(t.id)
+        if not grid.in_bounds(t.pos):
+            raise ConfigError(f"task {t.id} at {t.pos} is outside the grid")
+        if t.pos in grid.obstacles:
+            raise ObstacleConflictError(f"task {t.id} is located on an obstacle at {t.pos}")
+        if t.pos not in reachable:
+            raise UnreachableTaskError(f"task {t.id} at {t.pos} is unreachable from {grid.charger}")
+        if t.service < 1 or t.deadline < 0:
+            raise ConfigError(f"task {t.id}: service must be >= 1 and deadline >= 0")
 
 
 def generate_tasks(grid: Grid, seed: int, tcfg: TaskConfig = TaskConfig(),

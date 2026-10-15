@@ -103,6 +103,7 @@ class AllocatorNode(Node):
         self.t0 = None
         self.travelled = {i: 0.0 for i in range(self.n)}   # metres, integrated from /robotN/odom
         self.err_max = {i: 0.0 for i in range(self.n)}     # |odom - target| in metres
+        self.err_max_at = {i: None for i in range(self.n)}  # (tick, odom, target) of the worst error
         self.err_sum = {i: 0.0 for i in range(self.n)}
         self.err_n = 0
         self.deleted = 0
@@ -119,7 +120,8 @@ class AllocatorNode(Node):
             self.odom[i] = (p.x, p.y)
         return cb
 
-    def _target(self, i, ticks):
+    def _target(self, i, ticks, running):
+        """Target position and feed-forward velocity; no feed-forward until the replay runs."""
         k = min(int(ticks), self.last)
         nxt = min(k + 1, self.last)
         frac = ticks - k if k < self.last else 0.0
@@ -128,8 +130,9 @@ class AllocatorNode(Node):
         cy = y0 + (y1 - y0) * frac
         ox, oy = self.offsets[i]
         wx, wy = cell_center((cx, cy))
-        vx, vy = (x1 - x0) / self.tick_sec, (y1 - y0) / self.tick_sec
-        return (wx + ox, wy + oy), (vx, vy)
+        if not running:
+            return (wx + ox, wy + oy), (0.0, 0.0)
+        return (wx + ox, wy + oy), ((x1 - x0) / self.tick_sec, (y1 - y0) / self.tick_sec)
 
     def _on_timer(self):
         if self.finished:
@@ -141,16 +144,20 @@ class AllocatorNode(Node):
             self.t0 = now + self.startup_delay
             self.get_logger().info("all robots online; replay starts in "
                                    f"{self.startup_delay:.1f}s of sim time")
+        running = now >= self.t0
         ticks = max(0.0, (now - self.t0) / self.tick_sec)
         k = min(int(ticks), self.last)
         while self.processed < k:           # never skip an event if a timer tick is late
             self.processed += 1
             self._emit_events(self.processed)
         for i in range(self.n):
-            (tx, ty), (fx, fy) = self._target(i, ticks)
+            (tx, ty), (fx, fy) = self._target(i, ticks, running)
             ox, oy = self.odom[i]
             err = math.hypot(tx - ox, ty - oy)
-            self.err_max[i] = max(self.err_max[i], err)
+            if err > self.err_max[i]:
+                self.err_max[i] = err
+                self.err_max_at[i] = (round(ticks, 2), (round(ox, 2), round(oy, 2)),
+                                      (round(tx, 2), round(ty, 2)))
             self.err_sum[i] += err
             vx = fx + self.kp * (tx - ox)
             vy = fy + self.kp * (ty - oy)
@@ -206,7 +213,8 @@ class AllocatorNode(Node):
             self.get_logger().info(
                 f"robot{i}: simulated {sum(1 for a, b in zip(self.traj[i], self.traj[i][1:]) if a != b)} "
                 f"cell moves, Gazebo odometry travelled {self.travelled[i]:.1f} m, tracking error "
-                f"mean {self.err_sum[i] / max(self.err_n, 1):.3f} m / max {self.err_max[i]:.3f} m, "
+                f"mean {self.err_sum[i] / max(self.err_n, 1):.3f} m / max {self.err_max[i]:.3f} m "
+                f"(at tick/odom/target {self.err_max_at[i]}), "
                 f"final position {self.odom[i][0]:.2f}, {self.odom[i][1]:.2f}")
         self.get_logger().info(f"task markers removed in Gazebo: {self.deleted}/{m['completed']}")
         if self.exit_when_done:
