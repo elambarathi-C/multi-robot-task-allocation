@@ -67,8 +67,12 @@ Everything is seeded (`random.Random(seed)`), so reruns are identical.
 
 ## Launch the Gazebo simulation
 
+Run these in a WSL distro that has ROS 2 Humble, which here is **`Ubuntu-22.04`**, not the default
+`Ubuntu` distro (26.04, no ROS: `colcon: command not found`). Open it from PowerShell with
+`wsl -d Ubuntu-22.04`, or pick "Ubuntu-22.04" in Windows Terminal's tab menu.
+
 ```bash
-cd <repo root>                                   # in WSL: /mnt/c/Users/<you>/.../AI
+cd /mnt/c/Users/elam2/OneDrive/Documents/project/AI   # the repo root, as seen from WSL
 source /opt/ros/humble/setup.bash
 colcon build --base-paths mrta_ros mrta_gazebo_text \
   --build-base ~/mrta_ws/build --install-base ~/mrta_ws/install
@@ -120,6 +124,21 @@ the worst case (0.76 m) is the first move out of the dock at 0.5 s/tick, and oth
 15 cm. With the GUI (`gui:=true`, `tick_sec:=1.0`) I confirmed the labels render: each robot shows its
 coloured name/battery/status text above it and each marker its `task_<n>` name. That check was a
 window capture of one seed-10 utility run, not a frame-by-frame review.
+
+## Private commit log
+
+`tools/commit_log.py` writes `.private/commit_log.md`: for every commit, its message, author, date,
+and each file added, modified, deleted or renamed with line counts (add `--patches` for full diffs).
+`.private/` is gitignored, so the log is never pushed. It is rebuilt from `git log` each time, so
+there are no duplicates, even after an amend or rebase.
+
+```bash
+python tools/commit_log.py                  # write or refresh the log now
+python tools/commit_log.py --install-hook   # refresh it automatically after every commit
+```
+
+The hook is installed in `.git/hooks/post-commit`, which git does not version, so each clone needs
+the `--install-hook` command once. It never overwrites a different existing hook.
 
 ## Interpreting the utility-score breakdown
 
