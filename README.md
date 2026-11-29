@@ -77,10 +77,13 @@ source /opt/ros/humble/setup.bash
 colcon build --base-paths mrta_ros mrta_gazebo_text \
   --build-base ~/mrta_ws/build --install-base ~/mrta_ws/install
 source ~/mrta_ws/install/setup.bash
-export PYTHONPATH=$PWD:$PYTHONPATH               # lets the node import the `mrta` package
+export MRTA_ROOT=$PWD                            # lets the node import the `mrta` package
 
 ros2 launch mrta_ros sim.launch.py seed:=10 policy:=utility gui:=true
 ```
+
+Use `MRTA_ROOT`, not `PYTHONPATH`: putting the repo root on `PYTHONPATH` made `ros2` itself crash with
+`PackageNotFoundError: ros2cli` when the repo is on the Windows drive (`/mnt/c/...`).
 
 Arguments: `seed` (10-100 or any int), `policy` (`nearest|priority|utility`), `gui` (`true` opens
 gzclient), `tick_sec` (sim seconds per grid move; default 1.0, i.e. 1 m/s; use `2.0` for half that
